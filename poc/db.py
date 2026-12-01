@@ -14,7 +14,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
-DB_PATH = Path(__file__).parent / "stock.db"
+# 웹(web/lib/db.ts)과 같은 환경변수로 로컬 SQLite 경로를 바꿀 수 있다 (테스트용).
+DB_PATH = Path(os.environ.get("STOCKCYCLE_SQLITE_PATH") or Path(__file__).parent / "stock.db")
 SCHEMA_PG_FILE = Path(__file__).parent / "schema_postgres.sql"
 
 # ── SQLite 스키마 (기존과 동일) ────────────────────────────────

@@ -12,6 +12,7 @@ poc/
 ├── backfill_us.py     # 미국 주식 10년 백필 (yfinance)
 ├── backfill_macro.py  # 매크로 지표 (환율/VIX/금리/DXY/WTI) 백필
 ├── incremental.py     # 일별 증분 수집 (한/미/매크로 통합)
+├── price_integrity.py # 분할/병합 미반영 가격 이력 점검·재수집 (incremental 끝에서 자동 실행)
 ├── analyze.py         # 월별 상승/하락 집계 쿼리 샘플
 ├── features.py        # 월별 ML 피처 엔지니어링 (+ 매크로 join)
 ├── ml_experiment.py   # 실험 1: XGBoost vs 통계 기준선 (+ 매크로 A/B)

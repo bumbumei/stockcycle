@@ -81,14 +81,16 @@ def fetch_ohlcv(ticker: str, start: str, end: str) -> pd.DataFrame:
     return df[["open", "high", "low", "close", "volume", "change_pct"]]
 
 
-def save_ohlcv(ticker: str, df: pd.DataFrame) -> int:
+def save_ohlcv(ticker: str, df: pd.DataFrame, conn=None) -> int:
+    """conn 을 주면 그 연결을 재사용하고 닫지 않는다 (증분 수집에서 종목마다 새 연결을 맺지 않도록)."""
     if df.empty:
         return 0
     rows = [
         (ticker, d, r.open, r.high, r.low, r.close, int(r.volume), r.change_pct)
         for d, r in df.iterrows()
     ]
-    conn = get_conn()
+    own = conn is None
+    conn = conn or get_conn()
     with conn:
         conn.executemany(
             """INSERT INTO daily_prices
@@ -100,13 +102,15 @@ def save_ohlcv(ticker: str, df: pd.DataFrame) -> int:
                    change_pct=excluded.change_pct""",
             rows,
         )
-    conn.close()
+    if own:
+        conn.close()
     return len(rows)
 
 
 def log_ingestion(ticker: str, start: str, end: str, rows: int,
-                  status: str, err: str | None = None) -> None:
-    conn = get_conn()
+                  status: str, err: str | None = None, conn=None) -> None:
+    own = conn is None
+    conn = conn or get_conn()
     with conn:
         conn.execute(
             """INSERT INTO ingestion_log
@@ -115,7 +119,8 @@ def log_ingestion(ticker: str, start: str, end: str, rows: int,
             (ticker, start, end, rows, status, err,
              datetime.utcnow().isoformat(timespec="seconds")),
         )
-    conn.close()
+    if own:
+        conn.close()
 
 
 # ---- 메인 백필 루프 ----------------------------------------------------------
