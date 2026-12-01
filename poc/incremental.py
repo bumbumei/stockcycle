@@ -5,6 +5,7 @@
   - KOSPI / KOSDAQ          → pykrx (backfill.fetch_ohlcv)
   - NASDAQ / NYSE / US_OTHER → yfinance (backfill_us.fetch_ohlcv_us)
 
+최근 OVERLAP_DAYS 일은 매번 다시 받아 덮어쓴다 (장중에 저장된 가격을 확정 종가로 교체).
 끝에 price_integrity.repair_breaks() 로 분할/병합 미반영 구간을 찾아 해당 종목 이력을 다시 받는다.
 """
 from __future__ import annotations
@@ -20,6 +21,12 @@ from backfill import fetch_ohlcv as fetch_ohlcv_kr, save_ohlcv, log_ingestion
 from backfill_us import fetch_ohlcv_us
 from backfill_macro import incremental_macro, INDICATORS
 
+
+# 마지막 저장일보다 이만큼 앞에서부터 다시 받아 덮어쓴다.
+# GitHub 예약 실행은 몇 시간씩 늦게 시작해 장중에 돌기도 한다 (예: 미국장 중인 19:06 UTC).
+# 그때 받은 "오늘" 행은 장중 가격인데, 다음 실행이 마지막 날짜 다음 날부터만 받으면 그 값이
+# 종가로 영구히 남는다. 최근 며칠을 매번 다시 받으면 다음 실행에서 확정 종가로 바뀐다.
+OVERLAP_DAYS = 7
 
 KR_MARKETS = {"KOSPI", "KOSDAQ", "ETF"}
 US_MARKETS = {"NASDAQ", "NYSE", "US_OTHER", "PCX"}
@@ -86,14 +93,10 @@ def incremental_update(sleep_sec: float = 0.3) -> None:
     for t, market in tqdm(tickers, desc="Incremental"):
         last = last_dates.get(t)
         if last:
-            start_dt = datetime.strptime(last, "%Y-%m-%d") + timedelta(days=1)
+            start_dt = datetime.strptime(last, "%Y-%m-%d") - timedelta(days=OVERLAP_DAYS)
             start_iso = start_dt.strftime("%Y-%m-%d")
         else:
             start_iso = today_iso  # 기록 없으면 오늘만
-
-        if start_iso > today_iso:
-            tqdm.write(f"  {t} [{market}]: 최신 상태 (skip)")
-            continue
 
         try:
             df = fetch_for_market(t, market, start_iso, today_iso)
