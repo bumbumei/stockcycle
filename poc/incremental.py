@@ -4,6 +4,8 @@
 각 종목의 market 컬럼을 기준으로 소스를 라우팅:
   - KOSPI / KOSDAQ          → pykrx (backfill.fetch_ohlcv)
   - NASDAQ / NYSE / US_OTHER → yfinance (backfill_us.fetch_ohlcv_us)
+
+끝에 price_integrity.repair_breaks() 로 분할/병합 미반영 구간을 찾아 해당 종목 이력을 다시 받는다.
 """
 from __future__ import annotations
 
@@ -32,6 +34,14 @@ def get_last_date(ticker: str) -> str | None:
         return row[0] if row and row[0] else None
     finally:
         conn.close()
+
+
+def get_last_dates(conn) -> dict[str, str]:
+    """종목별 마지막 저장 날짜를 한 번의 쿼리로."""
+    rows = conn.execute(
+        "SELECT ticker, MAX(date) FROM daily_prices GROUP BY ticker"
+    ).fetchall()
+    return {t: d for t, d in rows if d}
 
 
 def get_all_tickers_with_market() -> list[tuple[str, str]]:
@@ -69,8 +79,12 @@ def incremental_update(sleep_sec: float = 0.3) -> None:
     today_iso = datetime.today().strftime("%Y-%m-%d")
     print(f"[INFO] 증분 업데이트: {len(tickers)}개 종목 → {today_iso} 까지")
 
+    # 연결 하나를 끝까지 재사용한다. 러너(미국) → Neon(싱가포르) 연결 수립이 1초 안팎이라
+    # 종목마다 새로 맺으면(조회·저장·로그 3번) 354종목에 25분 넘게 걸려 30분 제한에 걸렸다.
+    conn = get_conn()
+    last_dates = get_last_dates(conn)
     for t, market in tqdm(tickers, desc="Incremental"):
-        last = get_last_date(t)
+        last = last_dates.get(t)
         if last:
             start_dt = datetime.strptime(last, "%Y-%m-%d") + timedelta(days=1)
             start_iso = start_dt.strftime("%Y-%m-%d")
@@ -83,15 +97,32 @@ def incremental_update(sleep_sec: float = 0.3) -> None:
 
         try:
             df = fetch_for_market(t, market, start_iso, today_iso)
-            n = save_ohlcv(t, df)
-            log_ingestion(t, start_iso, today_iso, n, "ok")
+            n = save_ohlcv(t, df, conn=conn)
+            log_ingestion(t, start_iso, today_iso, n, "ok", conn=conn)
             tqdm.write(f"  {t} [{market}]: +{n} rows ({start_iso} ~ {today_iso})")
         except Exception as e:  # noqa: BLE001
-            log_ingestion(t, start_iso, today_iso, 0, "error", str(e))
+            # 연결 자체가 끊긴 경우를 대비해 새 연결로 기록하고 이후에도 그 연결을 쓴다
+            try:
+                log_ingestion(t, start_iso, today_iso, 0, "error", str(e), conn=conn)
+            except Exception:  # noqa: BLE001
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                conn = get_conn()
+                log_ingestion(t, start_iso, today_iso, 0, "error", str(e), conn=conn)
             tqdm.write(f"  {t} [{market}]: ERROR — {e}")
         time.sleep(sleep_sec)
+    conn.close()
 
     print("[OK] 증분 업데이트 완료")
+
+    # 분할/병합이 생긴 종목은 과거 이력이 분할 전 가격으로 남아 수익률이 틀어진다 → 점검·재수집
+    try:
+        from price_integrity import repair_breaks
+        repair_breaks(sleep_sec=sleep_sec)
+    except Exception as e:  # noqa: BLE001
+        print(f"[WARN] 가격 이력 점검 실패 — {e}")
 
 
 def main() -> None:

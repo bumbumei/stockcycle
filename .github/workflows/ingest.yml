@@ -23,6 +23,8 @@ on:
           - backfill-us-sp50      # S&P 50 10년 백필 (1회용)
           - backfill-macro        # 매크로 10년 백필 (1회용)
           - seed-etf-us           # 미국 ETF 유니버스(tickers_etf_us.tsv) 메타 동기화 + 누락 티커 백필
+          - repair-prices-check   # 분할/병합 미반영 가격 이력 점검만 (DB 변경 없음)
+          - repair-prices         # 점검 후 끊긴 종목 이력 재수집 (최대 50종목)
 
 concurrency:
   group: ingest-${{ github.workflow }}
@@ -31,7 +33,7 @@ concurrency:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60   # 354종목 증분 + 분할 점검·재수집 여유분 (30분에서 잘려 취소되던 문제)
     defaults:
       run:
         working-directory: ./poc
@@ -96,6 +98,14 @@ jobs:
       - name: Seed — US ETF universe (idempotent)
         if: ${{ inputs.mode == 'seed-etf-us' }}
         run: python seed_etf_us.py --years 10
+
+      - name: Repair — price history check only (dry run)
+        if: ${{ inputs.mode == 'repair-prices-check' }}
+        run: python price_integrity.py --dry-run
+
+      - name: Repair — refetch tickers with split breaks
+        if: ${{ inputs.mode == 'repair-prices' }}
+        run: python price_integrity.py --max 50
 
       - name: Summary
         if: always()

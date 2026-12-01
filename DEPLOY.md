@@ -145,6 +145,9 @@ Value: postgresql://user:pw@host/neondb?sslmode=require
 - `backfill-macro` — 매크로 5지표 10년 전체 재수집
 - `seed-etf-us` — 미국 ETF 유니버스(`poc/tickers_etf_us.tsv`, 100개) 메타 동기화 + 누락 티커 백필.
   `/etf` ETF 트렌드 페이지를 처음 켤 때 1회 실행 (재실행해도 안전, 이미 수집된 티커는 건너뜀)
+- `repair-prices-check` — 주식 분할/병합이 반영되지 않은 가격 이력 점검만 (DB 변경 없음)
+- `repair-prices` — 점검 후 끊긴 종목의 이력을 소스에서 다시 받아 교체 (최대 50종목).
+  평소에는 `incremental` 끝에서 자동으로 돌므로 즉시 고치고 싶을 때만 실행
 
 ### 3-6) 모니터링
 
@@ -205,6 +208,16 @@ DATABASE_URL=postgresql://user:pw@host/neondb?sslmode=require
 ### 날짜/숫자가 string으로 나옴
 - node-postgres는 `NUMERIC`을 string으로 반환 → `queries.ts`의 `Number(...)` 정규화가 이미 처리함.
 - 새 쿼리 추가 시 동일 패턴 적용 필요.
+
+### 특정 종목 수익률이 Yahoo 와 크게 다르다 (예: -70%)
+주식 분할/병합 직후에 생긴다. 이력은 처음 한 번 받고 이후 새 날짜만 덧붙이므로, 분할 전 과거 가격이
+DB 에 그대로 남아 분할일에 가격이 1/3 로 떨어진 것처럼 보인다 (2026-11 SOXX·ITA 1→3 분할, BITO 2→1 병합).
+`incremental.py` 가 매 실행 끝에 `price_integrity.py` 로 소스 등락률과 실제 종가 변화가 어긋나는 날을 찾아
+해당 종목 이력을 다시 받아 자동으로 고친다. 바로 고치려면 Actions 에서 `repair-prices` 모드를 실행하거나:
+```bash
+cd poc && python price_integrity.py --dry-run   # 점검만
+cd poc && python price_integrity.py             # 점검 + 재수집
+```
 
 ### 페이지가 느리다 (특히 종목 상세 첫 클릭)
 - 서버 함수 리전과 DB 리전이 멀면 DB 왕복마다 200ms+ 가 든다. 실측(2026-10): Vercel 기본 리전
