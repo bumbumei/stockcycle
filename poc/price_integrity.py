@@ -13,6 +13,11 @@
   어긋난다(-66%). 두 값이 SPLIT_TOL_PCT 이상 차이 나는 날을 "끊긴 날"로 본다.
   change_pct 가 비어 있는 오래된 행은 하루 +80% 초과 / -45% 미만 변화만 후보로 본다.
 
+보조 점검 (미국 종목)
+  분할 당일 소스가 아직 과거 가격을 조정하지 않은 채 받으면 저장된 등락률도 같이 튀어 위 방법으로는
+  안 보인다. 그래서 Yahoo 의 분할 이벤트(최근 SPLIT_LOOKBACK_DAYS 일)를 일괄 조회해 분할 직전
+  거래일 종가를 DB 와 비교한다 (find_unadjusted_splits_us).
+
 어떻게 고치나
   끊긴 날이 있는 종목은 저장된 가장 이른 날짜부터 오늘까지를 소스에서 다시 받아
   한 트랜잭션으로 통째로 교체한다. 잘못 잡혀도 같은 값으로 덮어쓸 뿐이라 안전하다.
@@ -82,6 +87,70 @@ def find_breaks(ticker: str | None = None, since: str | None = None) -> list[dic
     return [dict(zip(cols, r)) for r in rows]
 
 
+SPLIT_LOOKBACK_DAYS = 400     # 이 기간 안의 소스 분할 이벤트를 확인 (52주 지표 범위 + 여유)
+SPLIT_PRICE_TOL = 0.02         # 분할 직전 종가가 소스와 이 비율 넘게 다르면 미반영으로 본다
+US_BATCH = 80                  # yfinance 일괄 조회 묶음 크기
+
+
+def find_unadjusted_splits_us(tickers: list[str], lookback_days: int = SPLIT_LOOKBACK_DAYS) -> list[dict]:
+    """
+    Yahoo 의 분할/병합 이벤트로 미반영 여부를 확인한다 (미국 종목).
+
+    등락률 비교(find_breaks)는 분할 당일 소스가 아직 과거 가격을 조정하지 않은 채 받은 경우,
+    저장된 등락률도 분할 배수만큼 튀어 둘이 일치해 버려 놓친다 (실제로 ITA·BITO 가 그랬다).
+    그래서 소스가 알려 주는 분할일 직전 거래일의 종가를 DB 값과 직접 비교한다.
+    소스의 Close 는 이미 분할 조정된 값이므로, DB 가 분할 전 가격이면 배수만큼 차이 난다.
+    """
+    import yfinance as yf
+    from datetime import timedelta
+
+    if not tickers:
+        return []
+    start = (datetime.today() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    found: list[dict] = []
+    for i in range(0, len(tickers), US_BATCH):
+        chunk = tickers[i:i + US_BATCH]
+        try:
+            df = yf.download(chunk, start=start, auto_adjust=False, actions=True,
+                             progress=False, threads=True, group_by="column")
+        except Exception as e:  # noqa: BLE001
+            print(f"[WARN] 분할 이벤트 조회 실패 ({chunk[0]}…): {e}")
+            continue
+        if df is None or df.empty or "Stock Splits" not in df.columns.get_level_values(0):
+            continue
+        splits, closes = df["Stock Splits"], df["Close"]
+        if not hasattr(splits, "columns"):  # 종목 1개면 Series
+            splits, closes = splits.to_frame(chunk[0]), closes.to_frame(chunk[0])
+        for t in splits.columns:
+            ev = splits[t].dropna()
+            ev = ev[ev != 0]
+            if ev.empty:
+                continue
+            src = closes[t].dropna()
+            src.index = src.index.strftime("%Y-%m-%d")
+            for d, factor in ev.items():
+                sd = d.strftime("%Y-%m-%d")
+                before = src[src.index < sd]
+                if before.empty:
+                    continue
+                ref_date, ref_close = before.index[-1], float(before.iloc[-1])
+                conn = get_conn()
+                try:
+                    row = conn.execute(
+                        "SELECT close FROM daily_prices WHERE ticker = ? AND date = ?", (t, ref_date)
+                    ).fetchone()
+                finally:
+                    conn.close()
+                if not row or row[0] is None or ref_close <= 0:
+                    continue
+                ratio = float(row[0]) / ref_close
+                if abs(ratio - 1) > SPLIT_PRICE_TOL:
+                    found.append({"ticker": t, "split_date": sd, "factor": float(factor),
+                                  "ref_date": ref_date, "db_close": float(row[0]),
+                                  "src_close": ref_close, "ratio": ratio})
+    return found
+
+
 def _clean(v):
     if v is None:
         return None
@@ -143,6 +212,11 @@ def refetch_history(ticker: str, market: str) -> dict:
     }
 
 
+def _is_kr(ticker: str, market: str) -> bool:
+    import re
+    return market in {"KOSPI", "KOSDAQ", "ETF"} or bool(re.match(r"^\d{6}$", ticker))
+
+
 def _markets() -> dict[str, str]:
     conn = get_conn()
     try:
@@ -183,6 +257,22 @@ def repair_breaks(
             if len(bs) > 3:
                 print(f"  {t:<8} … 외 {len(bs) - 3}건")
         targets = list(by_t)
+
+        # 소스 분할 이벤트 대조 (미국 종목). 등락률 비교가 놓친 미반영 분할을 잡는다.
+        us = sorted(t for t, m in markets.items() if not _is_kr(t, m))
+        try:
+            unadj = find_unadjusted_splits_us(us)
+        except Exception as e:  # noqa: BLE001
+            print(f"[WARN] 분할 이벤트 대조 실패 — {e}")
+            unadj = []
+        extra = [u for u in unadj if u["ticker"] not in by_t]
+        print(f"[INFO] 소스 분할 이벤트 대조: 미반영 {len(unadj)}건 (등락률 점검에서 놓친 것 {len(extra)}건)")
+        for u in unadj:
+            print(f"  {u['ticker']:<8} 분할 {u['split_date']} (×{u['factor']:g}) 직전 {u['ref_date']}"
+                  f" DB {u['db_close']:.2f} vs 소스 {u['src_close']:.2f} (×{u['ratio']:.3f})")
+        for u in extra:
+            if u["ticker"] not in targets:
+                targets.append(u["ticker"])
 
     if len(targets) > max_tickers:
         print(f"[WARN] 대상 {len(targets)}개 중 {max_tickers}개만 이번에 처리 (나머지는 다음 실행)")
