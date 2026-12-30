@@ -211,3 +211,57 @@ export function rangeOf(low: number, high: number, current: number): Range {
 export function average(xs: number[]): number | null {
   return xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
 }
+
+// ── 월 안의 주차별 수익률 ─────────────────────────────────────
+
+export type WeekInMonth = {
+  year: number;
+  month: number;       // 1~12
+  week: number;        // 그 달에서 거래일이 있는 n번째 주 (1~5, 드물게 6)
+  start: string;       // 주의 첫 거래일
+  end: string;         // 주의 마지막 거래일
+  days: number;        // 거래일 수 (달 경계에 걸친 주는 그 달에 속한 날만)
+  return_pct: number;  // 직전 거래일 종가 → 주의 마지막 종가
+};
+
+/** 'YYYY-MM-DD' 가 속한 주의 월요일 (UTC 계산, 시간대 영향 없음). */
+function mondayOf(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  const dow = (d.getUTCDay() + 6) % 7; // 월=0 … 일=6
+  d.setUTCDate(d.getUTCDate() - dow);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 일봉 → (연, 월, 주차)별 수익률. 주는 월요일 시작이고, 달 경계에 걸친 주는 달마다 나눠 센다.
+ * 수익률은 직전 거래일 종가 대비라서 한 달의 주차를 복리로 합치면 "전월 말 종가 → 월말 종가" 가 된다.
+ * (히트맵의 월 수익률은 그 달 첫 종가 → 마지막 종가라 첫 거래일 하루치만큼 다를 수 있다.)
+ * 데이터의 첫 거래일이 들어 있는 주는 기준 종가가 없어 그 첫날 종가를 기준으로 삼는다.
+ */
+export function weeksInMonths(bars: { date: string; close: number }[]): WeekInMonth[] {
+  const out: WeekInMonth[] = [];
+  let curKey = "", curYm = "", weekNo = 0;
+  let cur: WeekInMonth | null = null;
+  let base = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const ym = b.date.slice(0, 7);
+    const key = `${ym}|${mondayOf(b.date)}`;
+    if (key !== curKey) {
+      if (cur) out.push(cur);
+      weekNo = ym === curYm ? weekNo + 1 : 1;
+      curKey = key;
+      curYm = ym;
+      base = i > 0 ? bars[i - 1].close : b.close;
+      cur = {
+        year: Number(ym.slice(0, 4)), month: Number(ym.slice(5, 7)), week: weekNo,
+        start: b.date, end: b.date, days: 0, return_pct: 0,
+      };
+    }
+    cur!.end = b.date;
+    cur!.days += 1;
+    cur!.return_pct = base > 0 ? (b.close / base - 1) * 100 : 0;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
