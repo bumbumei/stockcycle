@@ -12,6 +12,7 @@ import {
   betaAndCorr,
   maxDrawdown,
   monthlyFromDaily,
+  weeksInMonths,
   periodReturns,
   rangeOf,
   rsiLast,
@@ -257,7 +258,7 @@ export default async function StockPage({
                 <Card label="최약 월" value={worstMonth ? `${worstMonth.month}월` : "-"} sub={worstMonth ? `${worstMonth.up_probability.toFixed(0)}% 상승` : ""} tone="down" />
               </div>
               <div className="overflow-x-auto">
-                <Heatmap returns={monthly} stats={stats} />
+                <Heatmap returns={monthly} stats={stats} weeks={weeksInMonths(bars)} />
               </div>
             </div>
           </section>
