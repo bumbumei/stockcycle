@@ -6,6 +6,7 @@
  *   수익률 = 최신 종가 / (기준일 - N일 이하 가장 최근 거래일 종가) - 1
  */
 
+import { mondayOf } from "./stock";
 export const ETF_PERIODS = [
   { key: "1W", label: "1주", days: 7 },
   { key: "1M", label: "1개월", days: 30 },
@@ -50,13 +51,86 @@ export type EtfTrendRow = {
   vol: PeriodMap;            // 기간 내 일간 수익률 표준편차의 연율화 % (√252)
   riskAdj: PeriodMap;        // 수익률 ÷ 기간 변동성 (수익률/(σ_daily·√n)) — 클수록 안정적 상승
   prevReturns: PeriodMap;    // RANK_COMPARE_DAYS 일 전 기준으로 계산한 같은 기간 수익률 (순위 변동용)
+  /** 최근 주간 수익률 %. EtfTrendData.weeks 와 같은 순서(최신 주가 0번). 데이터 없으면 null. */
+  weekly?: (number | null)[];
 };
+
+/** 주간 수익률 표의 한 주 (월요일 시작). */
+export type EtfWeek = {
+  monday: string;   // 그 주 월요일 'YYYY-MM-DD'
+  end: string;      // 유니버스에서 그 주의 마지막 거래일
+  partial: boolean; // 기준일이 금요일 전이라 아직 진행 중인 주
+};
+
+export const ETF_WEEKLY_WEEKS = 8;
+
+/**
+ * 종목별 일별 종가 → 최근 nWeeks 주의 주간 수익률.
+ * 주는 월요일 시작. 수익률 = 그 주 마지막 종가 ÷ 직전 주(거래가 있던 가장 가까운 주) 마지막 종가 − 1.
+ * rows 는 (ticker, date) 오름차순이 아니어도 된다.
+ */
+export function weeklyReturnsByTicker(
+  rows: { ticker: string; date: string; close: number }[],
+  asOf: string,
+  nWeeks: number = ETF_WEEKLY_WEEKS
+): { weeks: EtfWeek[]; byTicker: Map<string, (number | null)[]> } {
+  const mondays: string[] = [];
+  let m = mondayOf(asOf);
+  for (let i = 0; i < nWeeks; i++) {
+    mondays.push(m);
+    m = shiftIso(m, -7);
+  }
+  const index = new Map(mondays.map((d, i) => [d, i]));
+  const oldest = mondays[mondays.length - 1];
+
+  // 종목 → (주 월요일 → 그 주 마지막 날짜·종가)
+  const perTicker = new Map<string, Map<string, { date: string; close: number }>>();
+  const weekEnd = new Map<string, string>();
+  for (const r of rows) {
+    if (!(r.close > 0) || r.date > asOf) continue;
+    const mon = mondayOf(r.date);
+    let t = perTicker.get(r.ticker);
+    if (!t) perTicker.set(r.ticker, (t = new Map()));
+    const cur = t.get(mon);
+    if (!cur || r.date > cur.date) t.set(mon, { date: r.date, close: r.close });
+    if (index.has(mon) && r.date > (weekEnd.get(mon) ?? "")) weekEnd.set(mon, r.date);
+  }
+
+  const byTicker = new Map<string, (number | null)[]>();
+  for (const [ticker, t] of perTicker) {
+    const sorted = Array.from(t.keys()).sort();
+    const out: (number | null)[] = new Array(nWeeks).fill(null);
+    for (let k = 0; k < sorted.length; k++) {
+      const mon = sorted[k];
+      if (mon < oldest || k === 0) continue;
+      const i = index.get(mon);
+      if (i === undefined) continue;
+      const base = t.get(sorted[k - 1])!.close;
+      out[i] = (t.get(mon)!.close / base - 1) * 100;
+    }
+    byTicker.set(ticker, out);
+  }
+  const friday = (mon: string) => shiftIso(mon, 4);
+  const weeks = mondays.map((mon) => ({
+    monday: mon,
+    end: weekEnd.get(mon) ?? mon,
+    partial: asOf < friday(mon),
+  }));
+  return { weeks, byTicker };
+}
+
+function shiftIso(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 export type EtfTrendData = {
   asOf: string | null;       // 유니버스 전체의 최신 거래일
   prevAsOf: string | null;   // 순위 변동 비교 스냅샷의 기준일
   count: number;             // 유니버스 크기 (market='US_ETF' 티커 수)
   rows: EtfTrendRow[];
+  weeks?: EtfWeek[];         // 주간 수익률 표의 열 (최신 주가 0번). rows[].weekly 와 같은 순서
   error?: string;            // 조회 실패 시 (테이블 미생성 등) 사유
   timings?: { universeMs: number; snapshotsMs: number; totalMs: number }; // 서버 조회 소요 (진단용)
 };

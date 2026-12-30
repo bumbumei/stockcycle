@@ -11,6 +11,7 @@ import {
   ETF_PERIODS,
   EtfPeriodKey,
   EtfTrendData,
+  EtfWeek,
   EtfTrendRow,
   fromHigh1y,
   fromLow1y,
@@ -456,6 +457,9 @@ export default function EtfTrend({ data, macro }: Props) {
         </div>
       </section>
 
+      {/* 주간 수익률 */}
+      {data.weeks && data.weeks.length > 0 && <WeeklyTable rows={scoped} weeks={data.weeks} />}
+
       {/* 전체 표 */}
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -490,6 +494,146 @@ export default function EtfTrend({ data, macro }: Props) {
         )}
       </section>
     </div>
+  );
+}
+
+/** 주간 수익률 → 배경색 (±6% 에서 가장 진함). */
+function weekBg(v: number | null | undefined): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "transparent";
+  const c = Math.max(-6, Math.min(6, v)) / 6;
+  const a = (0.12 + Math.abs(c) * 0.68).toFixed(3);
+  return c >= 0 ? `rgba(34,197,94,${a})` : `rgba(239,68,68,${a})`;
+}
+
+/** 종목 × 최근 주 수익률 표. 주 머리글을 누르면 그 주 기준으로 정렬 (다시 누르면 반대 순서). */
+function WeeklyTable({ rows, weeks }: { rows: EtfTrendRow[]; weeks: EtfWeek[] }) {
+  const [open, setOpen] = useState(true);
+  const [sortWeek, setSortWeek] = useState(0);
+  const [desc, setDesc] = useState(true);
+
+  const sorted = useMemo(() => {
+    const val = (r: EtfTrendRow) => (r.stale ? null : r.weekly?.[sortWeek] ?? null);
+    return [...rows].sort((a, b) => {
+      const x = val(a), y = val(b);
+      if (x === null && y === null) return a.ticker.localeCompare(b.ticker);
+      if (x === null) return 1;
+      if (y === null) return -1;
+      return desc ? y - x : x - y;
+    });
+  }, [rows, sortWeek, desc]);
+
+  const summary = useMemo(
+    () =>
+      weeks.map((_, i) => {
+        const xs = rows
+          .filter((r) => !r.stale)
+          .map((r) => r.weekly?.[i])
+          .filter((v): v is number => v !== null && v !== undefined);
+        return {
+          n: xs.length,
+          avg: xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null,
+          up: xs.filter((v) => v > 0).length,
+        };
+      }),
+    [rows, weeks]
+  );
+
+  const md = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+  const onSort = (i: number) => {
+    if (i === sortWeek) setDesc((d) => !d);
+    else {
+      setSortWeek(i);
+      setDesc(true);
+    }
+  };
+
+  return (
+    <section data-weekly-table>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="text-sm font-semibold text-gray-300 hover:text-white flex items-center gap-2"
+      >
+        <span className="text-gray-500">{open ? "▾" : "▸"}</span>
+        주간 수익률 ({rows.length}) — 최근 {weeks.length}주, 주 단위 등락
+      </button>
+      {open && (
+        <>
+          <p className="text-[11px] text-gray-500 mt-1">
+            주는 월요일 시작이고, 수익률은 직전 주 마지막 종가 대비 그 주 마지막 종가입니다. 주 머리글을 누르면 그
+            주 기준으로 정렬됩니다. 색은 ±6% 에서 가장 진해집니다.
+          </p>
+          <div className="mt-2 overflow-auto max-h-[34rem] border border-gray-800 rounded">
+            <table className="text-xs w-full border-separate border-spacing-0">
+              <thead>
+                <tr>
+                  <th className="sticky top-0 left-0 z-20 bg-gray-900 px-2 py-1.5 text-left text-gray-400 font-normal">
+                    종목
+                  </th>
+                  {weeks.map((w, i) => (
+                    <th key={w.monday} className="sticky top-0 z-10 bg-gray-900 p-0 font-normal">
+                      <button
+                        type="button"
+                        onClick={() => onSort(i)}
+                        aria-pressed={sortWeek === i}
+                        title={`${w.monday} 주 (마지막 거래일 ${w.end})${w.partial ? " · 진행 중" : ""}`}
+                        className={`w-full px-2 py-1.5 whitespace-nowrap font-mono ${
+                          sortWeek === i ? "text-amber-300 font-semibold" : "text-gray-400 hover:text-white"
+                        }`}
+                      >
+                        {md(w.monday)}~{w.partial ? "*" : ""}
+                        {sortWeek === i ? (desc ? " ▼" : " ▲") : ""}
+                      </button>
+                    </th>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="sticky left-0 z-10 bg-gray-900 px-2 py-1 text-gray-400">평균 · 상승 종목</td>
+                  {summary.map((s, i) => (
+                    <td key={i} className="bg-gray-900 px-2 py-1 text-center font-mono whitespace-nowrap">
+                      <span className={pctColor(s.avg)}>{formatPct(s.avg, 1)}</span>
+                      <span className="text-gray-500"> · {s.up}/{s.n}</span>
+                    </td>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.map((r) => (
+                  <tr key={r.ticker} className={r.stale ? "opacity-50" : ""}>
+                    <td className="sticky left-0 z-10 bg-gray-950 px-2 py-1 whitespace-nowrap border-t border-gray-900">
+                      <Link
+                        href={`/stocks/${encodeURIComponent(r.ticker)}`}
+                        className="hover:underline"
+                        title={r.name}
+                      >
+                        <span className="font-mono text-gray-200">{r.ticker}</span>
+                        <span className="ml-2 text-gray-500">{r.label ?? r.name.slice(0, 18)}</span>
+                      </Link>
+                    </td>
+                    {weeks.map((w, i) => {
+                      const v = r.stale ? null : r.weekly?.[i] ?? null;
+                      return (
+                        <td
+                          key={w.monday}
+                          className="px-2 py-1 text-center font-mono text-white border-t border-gray-900"
+                          style={{ backgroundColor: weekBg(v) }}
+                          title={v === null ? "데이터 없음" : `${r.ticker} ${w.monday} 주: ${formatPct(v)}`}
+                        >
+                          {v === null ? <span className="text-gray-600">—</span> : (Math.abs(v) < 0.05 ? 0 : v).toFixed(1)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {weeks.some((w) => w.partial) && (
+            <p className="text-[11px] text-gray-500 mt-1">* 아직 끝나지 않은 주 (기준일까지의 수익률)</p>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

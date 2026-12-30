@@ -225,7 +225,7 @@ export type WeekInMonth = {
 };
 
 /** 'YYYY-MM-DD' 가 속한 주의 월요일 (UTC 계산, 시간대 영향 없음). */
-function mondayOf(iso: string): string {
+export function mondayOf(iso: string): string {
   const d = new Date(`${iso}T00:00:00Z`);
   const dow = (d.getUTCDay() + 6) % 7; // 월=0 … 일=6
   d.setUTCDate(d.getUTCDate() - dow);

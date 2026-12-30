@@ -10,6 +10,8 @@ import {
 } from "./db";
 import {
   ETF_PERIODS,
+  ETF_WEEKLY_WEEKS,
+  weeklyReturnsByTicker,
   EtfMetaInput,
   EtfTrendData,
   EtfTrendRow,
@@ -607,7 +609,23 @@ export async function etfTrend(): Promise<EtfTrendData> {
     const base = asOf ?? new Date().toISOString().slice(0, 10);
     const prevBase = shiftDays(base, RANK_COMPARE_DAYS);
     const t1 = performance.now();
-    const [now, prev] = await Promise.all([fetchSnapshots(base), fetchSnapshots(prevBase)]);
+    // 주간 수익률 표: 최근 (N+2)주 치 종가만 가져와 JS 에서 주 단위로 묶는다 (약 100종목 × 50행)
+    const weeklyFrom = shiftDays(base, 7 * (ETF_WEEKLY_WEEKS + 2));
+    const [now, prev, weeklyRows] = await Promise.all([
+      fetchSnapshots(base),
+      fetchSnapshots(prevBase),
+      selectAll<{ ticker: string; date: string; close: number }>(
+        `SELECT dp.ticker, dp.date, dp.close
+         FROM daily_prices dp
+         WHERE dp.ticker IN (SELECT ticker FROM tickers WHERE market = '${ETF_MARKET}')
+           AND dp.date >= ? AND dp.date <= ?`,
+        [weeklyFrom, base]
+      ),
+    ]);
+    const weekly = weeklyReturnsByTicker(
+      weeklyRows.map((r) => ({ ticker: String(r.ticker), date: String(r.date), close: Number(r.close) })),
+      base
+    );
     const tSnapshots = performance.now() - t1;
 
     const rows: EtfTrendRow[] = universe.map((u) => {
@@ -642,6 +660,7 @@ export async function etfTrend(): Promise<EtfTrendData> {
         vol: s?.vol ?? emptyPeriodMap(),
         riskAdj: s?.riskAdj ?? emptyPeriodMap(),
         prevReturns: p?.returns ?? emptyPeriodMap(),
+        weekly: weekly.byTicker.get(ticker),
       };
     });
 
@@ -654,7 +673,7 @@ export async function etfTrend(): Promise<EtfTrendData> {
       `[etfTrend] universe ${timings.universeMs}ms, snapshots×2 ${timings.snapshotsMs}ms, total ${timings.totalMs}ms` +
         ` (region ${process.env.VERCEL_REGION ?? "local"})`
     );
-    return { asOf, prevAsOf: asOf ? prevBase : null, count: rows.length, rows, timings };
+    return { asOf, prevAsOf: asOf ? prevBase : null, count: rows.length, rows, weeks: weekly.weeks, timings };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[etfTrend] query failed:", msg);
